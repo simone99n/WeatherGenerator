@@ -49,6 +49,23 @@ FORECAST_DEFAULTS = {
 }
 
 
+def worker_sample_range(
+    rank_start: int, rank_len: int, batch_size: int, worker_id: int, num_workers: int
+) -> tuple[int, int]:
+    """
+    Sample range [start, end) of a loader worker within the slice [rank_start, rank_start +
+    rank_len) of its rank.
+
+    Whole batches are distributed over the workers, the first workers get one extra batch if the
+    number of batches is not divisible by num_workers. Workers may get no batch at all.
+    """
+    base, rem = divmod(rank_len // batch_size, num_workers)
+    first_batch = worker_id * base + min(worker_id, rem)
+    num_worker_batches = base + (1 if worker_id < rem else 0)
+    start = rank_start + first_batch * batch_size
+    return start, start + num_worker_batches * batch_size
+
+
 def collect_datasources(stream_datasets: list, idx: int, type: str, rng) -> IOReaderData:
     """
     Utility function to collect all sources / targets from streams list
@@ -829,12 +846,9 @@ Set repeat_data_in_mini_epoch to True if this is undesired."
                 * (self.mini_epoch + 13)
                 * 7
             )
-            # split workload
-            per_worker = (local_end - local_start) // worker_info.num_workers
-            iter_start = local_start + worker_info.id * per_worker
-            iter_end = iter_start + per_worker
-            if worker_info.id + 1 == worker_info.num_workers:
-                iter_end = local_end
+            iter_start, iter_end = worker_sample_range(
+                local_start, self.len, self.batch_size, worker_info.id, worker_info.num_workers
+            )
             logger.info(
                 f"{self.rank}::{worker_info.id}"
                 + f" : dataset [{local_start},{local_end}) : [{iter_start},{iter_end})"
